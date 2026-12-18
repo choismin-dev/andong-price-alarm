@@ -1,5 +1,6 @@
 import os
 import re
+import time
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urljoin, urlparse, parse_qs
 
@@ -140,6 +141,7 @@ class AndongAlarmScraper:
         col_count = len(headers)
         crop_idx = next((i for i, h in enumerate(headers) if "품종" in h), 0)
         grade_idx = next((i for i, h in enumerate(headers) if "등급" in h or "크기" in h), 1)
+        weight_idx = next((i for i, h in enumerate(headers) if "중량" in h or "단량" in h), 2)
         qty_idx = next((i for i, h in enumerate(headers) if "수량" in h or "물량" in h), 3)
         high_idx = next((i for i, h in enumerate(headers) if "최고" in h), 4)
         low_idx = next((i for i, h in enumerate(headers) if "최저" in h), 5)
@@ -174,18 +176,26 @@ class AndongAlarmScraper:
             if TARGET_GRADES and not any(g == grade_name for g in TARGET_GRADES):
                 continue
 
+            weight_val = row[weight_idx].strip() if weight_idx < len(row) else ""
+
             extracted.append({
                 "품종명": crop_name,
                 "등급": grade_name,
-                "수량": row[qty_idx].strip(),
-                "최고가": row[high_idx].strip(),
-                "최저가": row[low_idx].strip(),
-                "평균가": row[avg_idx].strip()
+                "중량": weight_val,
+                "수량": row[qty_idx].strip() if qty_idx < len(row) else "",
+                "최고가": row[high_idx].strip() if high_idx < len(row) else "",
+                "최저가": row[low_idx].strip() if low_idx < len(row) else "",
+                "평균가": row[avg_idx].strip() if avg_idx < len(row) else ""
             })
 
+        def weight_sort_key(w):
+            num = re.sub(r"[^\d.]", "", str(w))
+            return float(num) if num else 9999.0
         extracted.sort(key=lambda x: (x["품종명"], GRADE_ORDER.get(x["등급"], 50)))
         return actual_date, extracted
 
+        extracted.sort(key=lambda x: (x["품종명"], weight_sort_key(x["중량"]), GRADE_ORDER.get(x["등급"], 50)))
+        return actual_date, extracted
 
 def send_notifications(message, date_str):
     if NTFY_TOPIC.strip():
@@ -236,7 +246,16 @@ def main():
             if r["품종명"] != current_crop:
                 current_crop = r["품종명"]
                 lines.append(f"■ {current_crop}")
-            lines.append(f" · {r['등급']}: 평균 {r['평균가']}원 (최고 {r['최고가']} / 최저 {r['최저가']} / {r['수량']}상자)")
+
+            w_raw = r.get("중량", "").strip()
+            if w_raw:
+                w_label = f" ({w_raw}kg)" if w_raw.replace(".", "", 1).isdigit() else f" ({w_raw})"
+            else:
+                w_label = ""
+
+            lines.append(
+                f" · {r['등급']}{w_label}: 평균 {r['평균가']}원 (최고 {r['최고가']} / 최저 {r['최저가']} / {r['수량']}상자)"
+            )
 
     lines.append(f"\n🔗 원본 시세표:\n{post['url']}")
     send_notifications("\n".join(lines), actual_date)
